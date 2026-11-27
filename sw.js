@@ -1,10 +1,11 @@
-const CACHE_NAME = 'brown-noise-v16';
+const CACHE_NAME = 'brown-noise-v18';
 
 const STATIC_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
+  './brown-noise-worklet.js',
   './manifest.json',
   './favicon.ico',
   './icons/favicon.ico',
