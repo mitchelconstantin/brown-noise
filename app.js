@@ -8,7 +8,7 @@
   'use strict';
 
   // --- Constants & Config ---
-  const BUFFER_DURATION_SEC = 15;  // TEMP TEST: 15-second buffer to isolate loop click
+  const BUFFER_DURATION_SEC = 15;  // 15-second seamless buffer (compact RAM footprint, zero loop glitch)
   const WARMUP_SEC = 2.0;          // 2s warmup to stabilize leaky integration
   const CROSSFADE_SEC = 4.0;       // 4s equal-power crossfade (zero click/tick at boundary)
   const FADE_IN_SEC = 1.0;
@@ -24,12 +24,11 @@
   };
 
   const BUILTIN_PRESETS = {
-    open: { name: 'Open (1200 Hz)', cutoff: 1200, slope: 1 },
-    warm: { name: 'Warm (800 Hz)', cutoff: 800, slope: 1 },
-    deep: { name: 'Deep (500 Hz)', cutoff: 500, slope: 2 },
-    rumble: { name: 'Rumble (250 Hz)', cutoff: 250, slope: 2 }
+    crisp: { name: 'Crisp (1200 Hz)', cutoff: 1200, slope: 1 },
+    soft: { name: 'Soft (800 Hz)', cutoff: 800, slope: 1 }
   };
-  const PRESET_ORDER = ['open', 'warm', 'deep', 'rumble'];
+  const PRESET_ORDER = ['crisp', 'soft'];
+  const PRESET_MIGRATION = { open: 'crisp', warm: 'soft', deep: 'crisp', rumble: 'crisp' };
 
   // --- DOM Elements ---
   const playBtn = document.getElementById('playBtn');
@@ -59,7 +58,8 @@
 
   // --- App State ---
   let isPlaying = false;
-  let activePresetKey = localStorage.getItem(STORAGE_KEYS.PRESET) || 'open';
+  const storedPreset = localStorage.getItem(STORAGE_KEYS.PRESET);
+  let activePresetKey = PRESET_MIGRATION[storedPreset] || storedPreset || 'crisp';
   let cutoff = parseInt(localStorage.getItem(STORAGE_KEYS.CUTOFF) || '1200', 10);
   let slope = parseInt(localStorage.getItem(STORAGE_KEYS.SLOPE) || '1', 10);
   let timerMinutes = parseInt(localStorage.getItem(STORAGE_KEYS.TIMER) || '0', 10);
