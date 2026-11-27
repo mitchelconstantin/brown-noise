@@ -8,11 +8,12 @@
   'use strict';
 
   // --- Constants & Config ---
-  const BUFFER_DURATION_SEC = 15;  // 15-second seamless buffer (compact RAM footprint, zero loop glitch)
+  const BUFFER_DURATION_SEC = 10;  // TEMP TEST: 10-second loop via <audio> to test click-free playback
+  const RENDER_SAMPLE_RATE = 24000;// 24 kHz (12 kHz Nyquist, transparent for <=1200 Hz brown noise)
   const WARMUP_SEC = 2.0;          // 2s warmup to stabilize leaky integration
-  const CROSSFADE_SEC = 4.0;       // 4s equal-power crossfade (zero click/tick at boundary)
-  const FADE_IN_SEC = 1.0;
-  const FADE_OUT_SEC = 0.8;
+  const CROSSFADE_SEC = Math.min(4.0, BUFFER_DURATION_SEC * 0.25);
+  const FADE_IN_SEC = 0.6;
+  const FADE_OUT_SEC = 0.6;
 
   const STORAGE_KEYS = {
     PRESET: 'bn_active_preset_v4',
@@ -86,56 +87,16 @@
   let sleepTimerInterval = null;
   let sleepTimerEndTime = null;
 
-  // --- Web Audio Graph ---
-  let audioCtx = null;
-  let sourceNode = null;
-  let lpFilter1 = null;
-  let lpFilter2 = null;
-  let gainNode = null;
-  let cachedAudioBuffer = null;
-  let silentBlobUrl = null;
-
-  /**
-   * Generates a 10-minute 16-bit signed PCM silent WAV file (integers strictly 0).
-   * Long duration avoids frequent mobile <audio loop> re-seek clicks while keeping
-   * the iOS/Android background audio session alive.
-   */
-  function create30sSilentWavBlobUrl() {
-    if (silentBlobUrl) return silentBlobUrl;
-
-    const rate = (audioCtx && audioCtx.sampleRate) || 48000;
-    const dur = 120; // 2 minutes at native sampleRate (~11.5 MB, zero OS resampling)
-    const numSamples = rate * dur;
-    const pcmBytes = numSamples * 2; // 16-bit mono = 2 bytes per sample
-    const buffer = new ArrayBuffer(44 + pcmBytes);
-    const view = new DataView(buffer);
-
-    view.setUint32(0, 0x52494646, false); // "RIFF"
-    view.setUint32(4, 36 + pcmBytes, true);
-    view.setUint32(8, 0x57415645, false); // "WAVE"
-    view.setUint32(12, 0x666d7420, false); // "fmt "
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);          // PCM
-    view.setUint16(22, 1, true);          // Mono
-    view.setUint32(24, rate, true);
-    view.setUint32(28, rate * 2, true);   // ByteRate (8000 * 1 * 2)
-    view.setUint16(32, 2, true);          // BlockAlign (1 * 2)
-    view.setUint16(34, 16, true);         // 16-bit
-    view.setUint32(36, 0x64617461, false);// "data"
-    view.setUint32(40, pcmBytes, true);
-
-    // 16-bit signed PCM silence is 0x0000
-    const i16 = new Int16Array(buffer, 44, numSamples);
-    i16.fill(0);
-
-    const blob = new Blob([buffer], { type: 'audio/wav' });
-    silentBlobUrl = URL.createObjectURL(blob);
-    return silentBlobUrl;
-  }
+  // --- Offline-Rendered Native <audio> Engine ---
+  let rawBrownChannels = null; // { left: Float32Array, right: Float32Array, sampleRate: number }
+  let activeWavBlobUrl = null;
+  let renderedConfigKey = '';
+  let renderPromise = null;
+  let renderDebounceTimer = null;
+  let volumeFadeTimer = null;
 
   /**
    * Generates pure Gaussian random noise via Box-Muller transform.
-   * Completely eliminates the harsh scratchy grit of pseudo-random uniform white noise.
    */
   function gaussianRandom() {
     let u1 = 0, u2 = 0;
@@ -145,20 +106,14 @@
   }
 
   /**
-   * Procedural Audio Synthesis:
-   * Pure Gaussian brown noise with leaky integration, DC blocking,
-   * and smooth Hann-window crossfade with continuous derivatives.
-   * Completely eliminates boundary impulses/clicks/ticks.
+   * Generates raw seamless stereo brown noise channels once at RENDER_SAMPLE_RATE.
    */
-  function createPureBrownNoiseBuffer(targetCtx) {
-    if (cachedAudioBuffer && cachedAudioBuffer.sampleRate === targetCtx.sampleRate) {
-      return cachedAudioBuffer;
-    }
+  function getRawBrownChannels() {
+    if (rawBrownChannels) return rawBrownChannels;
 
-    const sampleRate = targetCtx.sampleRate || 48000;
+    const sampleRate = RENDER_SAMPLE_RATE;
     const warmupSamples = Math.floor(sampleRate * WARMUP_SEC);
-    // Align buffer length to a 128-sample Web Audio render quantum boundary
-    const nSamples = Math.floor((sampleRate * BUFFER_DURATION_SEC) / 128) * 128;
+    const nSamples = Math.floor(sampleRate * BUFFER_DURATION_SEC);
     const crossfadeSamples = Math.floor(sampleRate * CROSSFADE_SEC);
     const totalGen = warmupSamples + nSamples + crossfadeSamples;
 
@@ -192,7 +147,6 @@
       right[i] = yR;
     }
 
-    // Extract steady-state portion
     const outL = new Float32Array(nSamples);
     const outR = new Float32Array(nSamples);
     for (let i = 0; i < nSamples; i++) {
@@ -210,7 +164,7 @@
       outR[i] = right[tailOffset + i] * wTail + right[warmupSamples + i] * wHead;
     }
 
-    // Clean linear normalization (0.75 peak leaves headroom for cascaded biquad filters)
+    // Clean linear normalization (0.75 peak leaves headroom for biquad filters)
     let maxPeak = 0;
     for (let i = 0; i < nSamples; i++) {
       const aL = Math.abs(outL[i]);
@@ -224,15 +178,125 @@
       outR[i] *= scale;
     }
 
-    const audioBuffer = targetCtx.createBuffer(2, nSamples, sampleRate);
-    audioBuffer.copyToChannel(outL, 0);
-    audioBuffer.copyToChannel(outR, 1);
-
-    cachedAudioBuffer = audioBuffer;
-    return audioBuffer;
+    rawBrownChannels = { left: outL, right: outR, sampleRate, length: nSamples };
+    return rawBrownChannels;
   }
 
-  // --- Real-time Audio Graph Setup ---
+  /**
+   * Encodes [offset .. offset + frameCount) of a stereo AudioBuffer into a 16-bit WAV Blob URL.
+   */
+  function encodeStereoWavBlobUrl(audioBuffer, offset, frameCount) {
+    const sampleRate = audioBuffer.sampleRate;
+    const chL = audioBuffer.getChannelData(0);
+    const chR = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : chL;
+    const pcmBytes = frameCount * 4; // 16-bit stereo = 4 bytes/frame
+    const buffer = new ArrayBuffer(44 + pcmBytes);
+    const view = new DataView(buffer);
+
+    view.setUint32(0, 0x52494646, false); // "RIFF"
+    view.setUint32(4, 36 + pcmBytes, true);
+    view.setUint32(8, 0x57415645, false); // "WAVE"
+    view.setUint32(12, 0x666d7420, false); // "fmt "
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);          // PCM
+    view.setUint16(22, 2, true);          // Stereo
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 4, true);
+    view.setUint16(32, 4, true);          // BlockAlign (2 * 2)
+    view.setUint16(34, 16, true);         // 16-bit
+    view.setUint32(36, 0x64617461, false);// "data"
+    view.setUint32(40, pcmBytes, true);
+
+    const out = new Int16Array(buffer, 44, frameCount * 2);
+    for (let i = 0; i < frameCount; i++) {
+      const sL = Math.max(-1, Math.min(1, chL[offset + i]));
+      const sR = Math.max(-1, Math.min(1, chR[offset + i]));
+      out[i * 2] = sL < 0 ? sL * 0x8000 : sL * 0x7fff;
+      out[i * 2 + 1] = sR < 0 ? sR * 0x8000 : sR * 0x7fff;
+    }
+
+    const blob = new Blob([buffer], { type: 'audio/wav' });
+    return URL.createObjectURL(blob);
+  }
+
+  /**
+   * Renders the filtered brown noise for the active (cutoff, slope) via OfflineAudioContext
+   * and updates bgMedia.src. Uses 2x duration so the 2nd half has periodic steady-state filter memory.
+   */
+  async function renderFilteredWav(targetCutoff, targetSlope) {
+    const key = `${targetCutoff}:${targetSlope}`;
+    if (key === renderedConfigKey && activeWavBlobUrl) {
+      return activeWavBlobUrl;
+    }
+
+    const raw = getRawBrownChannels();
+    const nSamples = raw.length;
+    const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const offlineCtx = new OfflineCtx(2, nSamples * 2, raw.sampleRate);
+
+    const srcBuffer = offlineCtx.createBuffer(2, nSamples, raw.sampleRate);
+    srcBuffer.copyToChannel(raw.left, 0);
+    srcBuffer.copyToChannel(raw.right, 1);
+
+    const src = offlineCtx.createBufferSource();
+    src.buffer = srcBuffer;
+    src.loop = true;
+
+    const f1 = offlineCtx.createBiquadFilter();
+    f1.type = 'lowpass';
+    f1.frequency.setValueAtTime(targetCutoff, 0);
+    f1.Q.setValueAtTime(0.707, 0);
+
+    const f2 = offlineCtx.createBiquadFilter();
+    f2.type = 'lowpass';
+    const f2Freq =
+      targetSlope === 1
+        ? 11000
+        : targetSlope === 2
+        ? targetCutoff * 1.25
+        : targetSlope === 3
+        ? targetCutoff
+        : targetCutoff * 0.85;
+    f2.frequency.setValueAtTime(f2Freq, 0);
+    f2.Q.setValueAtTime(0.707, 0);
+
+    src.connect(f1);
+    f1.connect(f2);
+    f2.connect(offlineCtx.destination);
+    src.start(0);
+
+    const rendered = await offlineCtx.startRendering();
+    const newUrl = encodeStereoWavBlobUrl(rendered, nSamples, nSamples);
+
+    const prevUrl = activeWavBlobUrl;
+    activeWavBlobUrl = newUrl;
+    renderedConfigKey = key;
+
+    if (bgMedia) {
+      const wasPlaying = isPlaying && !bgMedia.paused;
+      bgMedia.src = newUrl;
+      bgMedia.loop = true;
+      bgMedia.load();
+      if (wasPlaying) {
+        bgMedia.play().catch((e) => console.warn('bgMedia swap play:', e));
+      }
+    }
+
+    if (prevUrl) {
+      setTimeout(() => URL.revokeObjectURL(prevUrl), 2000);
+    }
+
+    return newUrl;
+  }
+
+  function ensureRenderedWav() {
+    const targetCutoff = cutoff;
+    const targetSlope = slope;
+    renderPromise = renderFilteredWav(targetCutoff, targetSlope).catch((err) => {
+      console.warn('renderFilteredWav error:', err);
+    });
+    return renderPromise;
+  }
 
   function setAudioSessionPlayback() {
     if ('audioSession' in navigator) {
@@ -244,79 +308,40 @@
     }
   }
 
-  function ensureAudioPipeline() {
-    setAudioSessionPlayback();
-
-    if (!audioCtx) {
-      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      audioCtx = new AudioContextClass();
-
-      // Guard against iOS/Android background context suspension and interruptions
-      audioCtx.onstatechange = () => {
-        if (isPlaying && (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted')) {
-          audioCtx.resume().catch(console.warn);
-        }
-      };
-    }
-
-    if (!cachedAudioBuffer) {
-      createPureBrownNoiseBuffer(audioCtx);
-    }
-
-    // 1. Primary Low-pass filter (Cutoff)
-    if (!lpFilter1) {
-      lpFilter1 = audioCtx.createBiquadFilter();
-      lpFilter1.type = 'lowpass';
-      lpFilter1.frequency.setValueAtTime(cutoff, audioCtx.currentTime);
-      lpFilter1.Q.setValueAtTime(0.707, audioCtx.currentTime);
-    }
-
-    // 2. Secondary Low-pass filter (Slope steepness)
-    if (!lpFilter2) {
-      lpFilter2 = audioCtx.createBiquadFilter();
-      lpFilter2.type = 'lowpass';
-      lpFilter2.frequency.setValueAtTime(cutoff, audioCtx.currentTime);
-      lpFilter2.Q.setValueAtTime(0.707, audioCtx.currentTime);
-    }
-
-    // 3. Master Gain Node (Locked at maximum clean output: 1.0)
-    if (!gainNode) {
-      gainNode = audioCtx.createGain();
-      gainNode.gain.setValueAtTime(0, audioCtx.currentTime);
-
-      lpFilter1.connect(lpFilter2);
-      lpFilter2.connect(gainNode);
-      gainNode.connect(audioCtx.destination);
-    }
-
-    applyFilterParameters();
+  function applyFilterParameters() {
+    const key = `${cutoff}:${slope}`;
+    if (key === renderedConfigKey) return;
+    if (renderDebounceTimer) clearTimeout(renderDebounceTimer);
+    renderDebounceTimer = setTimeout(() => {
+      renderDebounceTimer = null;
+      ensureRenderedWav();
+    }, 120);
   }
 
-  function applyFilterParameters() {
-    if (!audioCtx) return;
-    const now = audioCtx.currentTime;
-
-    // Cutoff updates instantaneously without clicks or delays
-    if (lpFilter1) {
-      lpFilter1.frequency.setTargetAtTime(cutoff, now, 0.02);
+  function fadeMediaVolume(targetVol, durationSec, onDone) {
+    if (volumeFadeTimer) {
+      clearInterval(volumeFadeTimer);
+      volumeFadeTimer = null;
     }
-
-    // Slope calculation
-    if (lpFilter2) {
-      if (slope === 1) {
-        // Slope 1: Gentle 6 dB/octave (secondary filter wide open)
-        lpFilter2.frequency.setTargetAtTime(18000, now, 0.02);
-      } else if (slope === 2) {
-        // Slope 2: Standard 12 dB/octave
-        lpFilter2.frequency.setTargetAtTime(cutoff * 1.25, now, 0.02);
-      } else if (slope === 3) {
-        // Slope 3: Deep 18 dB/octave
-        lpFilter2.frequency.setTargetAtTime(cutoff, now, 0.02);
-      } else {
-        // Slope 4: Steep 24 dB/octave
-        lpFilter2.frequency.setTargetAtTime(cutoff * 0.85, now, 0.02);
+    if (!bgMedia) {
+      if (onDone) onDone();
+      return;
+    }
+    const startVol = bgMedia.volume;
+    const steps = Math.max(1, Math.round(durationSec / 0.03));
+    let step = 0;
+    volumeFadeTimer = setInterval(() => {
+      step++;
+      const t = Math.min(1, step / steps);
+      try {
+        bgMedia.volume = Math.max(0, Math.min(1, startVol + (targetVol - startVol) * t));
+      } catch (e) {}
+      if (t >= 1) {
+        clearInterval(volumeFadeTimer);
+        volumeFadeTimer = null;
+        if (onDone) onDone();
       }
-    }
+    }, 30);
   }
 
   // --- Playback Control ---
@@ -329,41 +354,31 @@
     if (playbackStatus) playbackStatus.textContent = 'Playing';
 
     setAudioSessionPlayback();
-    ensureAudioPipeline();
 
-    if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
-      audioCtx.resume().catch(console.warn);
-    }
-
-    // 1. Play background media element with volume 1.0 (audible to iOS audio session manager,
-    // 16-bit zero PCM so it is 100% silent, keeping OS audio session open indefinitely)
-    if (bgMedia) {
-      bgMedia.volume = 1.0;
+    const startPlayback = () => {
+      if (!isPlaying || !bgMedia) return;
       bgMedia.loop = true;
+      try {
+        bgMedia.volume = 0.02;
+      } catch (e) {}
       const playPromise = bgMedia.play();
       if (playPromise !== undefined) {
         playPromise
-          .then(() => updateMediaSession())
+          .then(() => {
+            fadeMediaVolume(1.0, FADE_IN_SEC);
+            updateMediaSession();
+          })
           .catch((e) => console.warn('bgMedia play:', e));
+      } else {
+        fadeMediaVolume(1.0, FADE_IN_SEC);
       }
-    }
+    };
 
-    // 2. Play sample-accurate gapless buffer source node
-    if (!sourceNode) {
-      sourceNode = audioCtx.createBufferSource();
-      sourceNode.buffer = cachedAudioBuffer;
-      sourceNode.loop = true;
-      sourceNode.loopStart = 0;
-      sourceNode.loopEnd = cachedAudioBuffer.duration;
-      sourceNode.connect(lpFilter1);
-      sourceNode.start(0);
+    if (activeWavBlobUrl && renderedConfigKey === `${cutoff}:${slope}`) {
+      startPlayback();
+    } else {
+      ensureRenderedWav().then(() => startPlayback());
     }
-
-    // Smooth studio fade-in to maximum clean output (1.0)
-    const now = audioCtx.currentTime;
-    gainNode.gain.cancelScheduledValues(now);
-    gainNode.gain.setValueAtTime(0.0001, now);
-    gainNode.gain.linearRampToValueAtTime(1.0, now + FADE_IN_SEC);
 
     updateMediaSession();
 
@@ -380,37 +395,17 @@
     updateMediaSession();
     if (playbackStatus) playbackStatus.textContent = 'Fading out...';
 
-    if (bgMedia) {
-      bgMedia.pause();
-    }
-
-    if (!audioCtx || !gainNode) {
-      if (playbackStatus) playbackStatus.textContent = 'Ready to play';
-      return;
-    }
-
-    const now = audioCtx.currentTime;
-    gainNode.gain.cancelScheduledValues(now);
-    gainNode.gain.setValueAtTime(gainNode.gain.value, now);
-    gainNode.gain.linearRampToValueAtTime(0.0001, now + FADE_OUT_SEC);
-
-    setTimeout(() => {
-      if (!isPlaying && sourceNode) {
+    fadeMediaVolume(0.0, FADE_OUT_SEC, () => {
+      if (!isPlaying && bgMedia) {
+        bgMedia.pause();
         try {
-          if (typeof sourceNode.stop === 'function') {
-            sourceNode.stop();
-          }
-          if (sourceNode.port) {
-            sourceNode.port.postMessage('stop');
-          }
+          bgMedia.volume = 1.0;
         } catch (e) {}
-        try {
-          sourceNode.disconnect();
-        } catch (e) {}
-        sourceNode = null;
-        if (playbackStatus) playbackStatus.textContent = 'Ready to play';
       }
-    }, FADE_OUT_SEC * 1000 + 50);
+      if (!isPlaying && playbackStatus) {
+        playbackStatus.textContent = 'Ready to play';
+      }
+    });
 
     clearSleepTimer();
   }
@@ -774,13 +769,10 @@
     });
   });
 
-  // Keep AudioContext resumed whenever visibility changes or phone is locked/unlocked
+  // Keep native <audio> playback alive whenever visibility changes or phone is locked/unlocked
   document.addEventListener('visibilitychange', () => {
     if (isPlaying) {
       setAudioSessionPlayback();
-      if (audioCtx && (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted')) {
-        audioCtx.resume().catch(console.warn);
-      }
       if (bgMedia && bgMedia.paused) {
         bgMedia.play().catch(console.warn);
       }
@@ -863,13 +855,8 @@
       saveCustomBtn.classList.remove('hidden');
     }
 
-    // Pre-create 30s 16-bit signed zero silent audio and load into bgMedia element
-    if (bgMedia) {
-      bgMedia.src = create30sSilentWavBlobUrl();
-      bgMedia.loop = true;
-      bgMedia.volume = 1.0; // Unmuted / full volume keeps iOS WebKit background session active
-      bgMedia.load();
-    }
+    // Pre-render the filtered brown noise WAV into bgMedia so Play is instant
+    ensureRenderedWav();
 
     // Sleep Timer
     timerChips.forEach((chip) => {
