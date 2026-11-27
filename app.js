@@ -8,7 +8,7 @@
   'use strict';
 
   // --- Constants & Config ---
-  const BUFFER_DURATION_SEC = 60;  // 60-second seamless buffer (full 1 minute)
+  const BUFFER_DURATION_SEC = 15;  // TEMP TEST: 15-second buffer to isolate loop click
   const WARMUP_SEC = 2.0;          // 2s warmup to stabilize leaky integration
   const CROSSFADE_SEC = 4.0;       // 4s equal-power crossfade (zero click/tick at boundary)
   const FADE_IN_SEC = 1.0;
