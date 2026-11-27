@@ -103,8 +103,8 @@
   function create30sSilentWavBlobUrl() {
     if (silentBlobUrl) return silentBlobUrl;
 
-    const rate = 8000;
-    const dur = 600; // 10 minutes (~9.6 MB in memory, minimal re-seek boundary events)
+    const rate = (audioCtx && audioCtx.sampleRate) || 48000;
+    const dur = 120; // 2 minutes at native sampleRate (~11.5 MB, zero OS resampling)
     const numSamples = rate * dur;
     const pcmBytes = numSamples * 2; // 16-bit mono = 2 bytes per sample
     const buffer = new ArrayBuffer(44 + pcmBytes);
