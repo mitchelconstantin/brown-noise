@@ -93,8 +93,6 @@
   let lpFilter2 = null;
   let gainNode = null;
   let cachedAudioBuffer = null;
-  let workletLoadPromise = null;
-  let workletReady = false;
   let silentBlobUrl = null;
 
   /**
@@ -159,7 +157,8 @@
 
     const sampleRate = targetCtx.sampleRate || 48000;
     const warmupSamples = Math.floor(sampleRate * WARMUP_SEC);
-    const nSamples = Math.floor(sampleRate * BUFFER_DURATION_SEC);
+    // Align buffer length to a 128-sample Web Audio render quantum boundary
+    const nSamples = Math.floor((sampleRate * BUFFER_DURATION_SEC) / 128) * 128;
     const crossfadeSamples = Math.floor(sampleRate * CROSSFADE_SEC);
     const totalGen = warmupSamples + nSamples + crossfadeSamples;
 
@@ -260,19 +259,7 @@
       };
     }
 
-    if (audioCtx.audioWorklet && !workletLoadPromise) {
-      workletLoadPromise = audioCtx.audioWorklet
-        .addModule('./brown-noise-worklet.js')
-        .then(() => {
-          workletReady = true;
-          return true;
-        })
-        .catch((err) => {
-          console.warn('AudioWorklet unavailable, falling back to buffer loop:', err);
-          workletReady = false;
-          return false;
-        });
-    } else if (!audioCtx.audioWorklet && !cachedAudioBuffer) {
+    if (!cachedAudioBuffer) {
       createPureBrownNoiseBuffer(audioCtx);
     }
 
@@ -361,42 +348,22 @@
       }
     }
 
-    // 2. Play continuous real-time AudioWorklet stream (zero loop boundary),
-    //    or fall back to sample-accurate AudioBufferSourceNode if unavailable.
-    const startSourceAndFadeIn = () => {
-      if (!isPlaying) return;
-      if (!sourceNode) {
-        if (workletReady) {
-          sourceNode = new AudioWorkletNode(audioCtx, 'brown-noise-processor', {
-            numberOfInputs: 0,
-            numberOfOutputs: 1,
-            outputChannelCount: [2]
-          });
-          sourceNode.connect(lpFilter1);
-        } else {
-          if (!cachedAudioBuffer) {
-            createPureBrownNoiseBuffer(audioCtx);
-          }
-          sourceNode = audioCtx.createBufferSource();
-          sourceNode.buffer = cachedAudioBuffer;
-          sourceNode.loop = true;
-          sourceNode.connect(lpFilter1);
-          sourceNode.start(0);
-        }
-      }
-
-      // Smooth studio fade-in to maximum clean output (1.0)
-      const now = audioCtx.currentTime;
-      gainNode.gain.cancelScheduledValues(now);
-      gainNode.gain.setValueAtTime(0.0001, now);
-      gainNode.gain.linearRampToValueAtTime(1.0, now + FADE_IN_SEC);
-    };
-
-    if (workletLoadPromise && !workletReady) {
-      workletLoadPromise.then(() => startSourceAndFadeIn());
-    } else {
-      startSourceAndFadeIn();
+    // 2. Play sample-accurate gapless buffer source node
+    if (!sourceNode) {
+      sourceNode = audioCtx.createBufferSource();
+      sourceNode.buffer = cachedAudioBuffer;
+      sourceNode.loop = true;
+      sourceNode.loopStart = 0;
+      sourceNode.loopEnd = cachedAudioBuffer.duration;
+      sourceNode.connect(lpFilter1);
+      sourceNode.start(0);
     }
+
+    // Smooth studio fade-in to maximum clean output (1.0)
+    const now = audioCtx.currentTime;
+    gainNode.gain.cancelScheduledValues(now);
+    gainNode.gain.setValueAtTime(0.0001, now);
+    gainNode.gain.linearRampToValueAtTime(1.0, now + FADE_IN_SEC);
 
     updateMediaSession();
 
