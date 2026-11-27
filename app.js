@@ -19,7 +19,8 @@
     CUTOFF: 'bn_cutoff_hz_v4',
     SLOPE: 'bn_slope_val_v4',
     TIMER: 'bn_sleep_timer',
-    CUSTOM_PRESETS: 'bn_custom_presets_v4'
+    CUSTOM_PRESET: 'bn_custom_preset_v5',
+    LEGACY_CUSTOM_PRESETS: 'bn_custom_presets_v4'
   };
 
   const BUILTIN_PRESETS = {
@@ -46,16 +47,15 @@
   const slopeSlider = document.getElementById('slopeSlider');
   const slopeValue = document.getElementById('slopeValue');
 
-  const saveModal = document.getElementById('saveModal');
-  const modalDesc = document.getElementById('modalDesc');
-  const presetNameInput = document.getElementById('presetNameInput');
-  const cancelModalBtn = document.getElementById('cancelModalBtn');
-  const confirmSaveBtn = document.getElementById('confirmSaveBtn');
-
   const timerCountdown = document.getElementById('timerCountdown');
   const timerChips = document.querySelectorAll('.timer-chip');
   const offlineBadge = document.getElementById('offlineBadge');
   const bgMedia = document.getElementById('bgMedia');
+  const filterCurvePath = document.getElementById('filterCurvePath');
+  const filterCurveArea = document.getElementById('filterCurveArea');
+  const cutoffMarker = document.getElementById('cutoffMarker');
+  const infoPopover = document.getElementById('infoPopover');
+  const infoBtns = document.querySelectorAll('.info-btn');
 
   // --- App State ---
   let isPlaying = false;
@@ -64,11 +64,23 @@
   let slope = parseInt(localStorage.getItem(STORAGE_KEYS.SLOPE) || '1', 10);
   let timerMinutes = parseInt(localStorage.getItem(STORAGE_KEYS.TIMER) || '0', 10);
 
-  let customPresets = [];
+  let customPreset = null;
   try {
-    customPresets = JSON.parse(localStorage.getItem(STORAGE_KEYS.CUSTOM_PRESETS) || '[]');
+    const rawSingle = localStorage.getItem(STORAGE_KEYS.CUSTOM_PRESET);
+    if (rawSingle) {
+      const parsed = JSON.parse(rawSingle);
+      if (parsed && typeof parsed.cutoff === 'number' && typeof parsed.slope === 'number') {
+        customPreset = { cutoff: parsed.cutoff, slope: parsed.slope };
+      }
+    } else {
+      const legacy = JSON.parse(localStorage.getItem(STORAGE_KEYS.LEGACY_CUSTOM_PRESETS) || '[]');
+      if (Array.isArray(legacy) && legacy.length > 0) {
+        customPreset = { cutoff: legacy[0].cutoff, slope: legacy[0].slope };
+        localStorage.setItem(STORAGE_KEYS.CUSTOM_PRESET, JSON.stringify(customPreset));
+      }
+    }
   } catch (e) {
-    customPresets = [];
+    customPreset = null;
   }
 
   let sleepTimerInterval = null;
@@ -313,7 +325,7 @@
     isPlaying = true;
 
     updateUIState(true);
-    playbackStatus.textContent = 'Playing';
+    if (playbackStatus) playbackStatus.textContent = 'Playing';
 
     setAudioSessionPlayback();
     ensureAudioPipeline();
@@ -363,14 +375,14 @@
 
     updateUIState(false);
     updateMediaSession();
-    playbackStatus.textContent = 'Fading out...';
+    if (playbackStatus) playbackStatus.textContent = 'Fading out...';
 
     if (bgMedia) {
       bgMedia.pause();
     }
 
     if (!audioCtx || !gainNode) {
-      playbackStatus.textContent = 'Ready to play';
+      if (playbackStatus) playbackStatus.textContent = 'Ready to play';
       return;
     }
 
@@ -386,7 +398,7 @@
           sourceNode.disconnect();
           sourceNode = null;
         } catch (e) {}
-        playbackStatus.textContent = 'Ready to play';
+        if (playbackStatus) playbackStatus.textContent = 'Ready to play';
       }
     }, FADE_OUT_SEC * 1000 + 50);
 
@@ -404,10 +416,57 @@
   // --- Preset & Custom Preset Logic ---
 
   function formatSlopeText(val) {
-    if (val === 1) return '1x (Gentle / 6 dB)';
-    if (val === 2) return '2x (Balanced / 12 dB)';
-    if (val === 3) return '3x (Deep / 18 dB)';
-    return '4x (Steep / 24 dB)';
+    if (val === 1) return '6 dB/oct';
+    if (val === 2) return '12 dB/oct';
+    if (val === 3) return '18 dB/oct';
+    return '24 dB/oct';
+  }
+
+  function updateFilterCurve() {
+    if (!filterCurvePath || !filterCurveArea) return;
+    const minFreq = 40;
+    const maxFreq = 4000;
+    const w = 320;
+    const topPad = 12;
+    const botY = 96;
+    const height = botY - topPad;
+    const f1 = cutoff;
+    const f2 = slope === 1 ? 18000 : slope === 2 ? cutoff * 1.25 : slope === 3 ? cutoff : cutoff * 0.85;
+    const numPts = 64;
+    const pts = [];
+
+    const magDb = (freq) => {
+      // 2nd-order Butterworth low-pass magnitude: 1 / sqrt(1 + (f/fc)^4)
+      const m1 = 1 / Math.sqrt(1 + Math.pow(freq / f1, 4));
+      const m2 = slope === 1 ? 1 : 1 / Math.sqrt(1 + Math.pow(freq / f2, 4));
+      return 20 * Math.log10(Math.max(1e-4, m1 * m2));
+    };
+
+    const yForDb = (db) => {
+      const clamped = Math.max(-36, Math.min(0, db));
+      return topPad + ((-clamped) / 36) * height;
+    };
+
+    for (let i = 0; i <= numPts; i++) {
+      const t = i / numPts;
+      const freq = minFreq * Math.pow(maxFreq / minFreq, t);
+      const x = 8 + t * (w - 16);
+      const y = yForDb(magDb(freq));
+      pts.push([x, y]);
+    }
+
+    const lineD = pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+    const areaD = `${lineD} L${pts[pts.length - 1][0].toFixed(1)},${botY} L${pts[0][0].toFixed(1)},${botY} Z`;
+    filterCurvePath.setAttribute('d', lineD);
+    filterCurveArea.setAttribute('d', areaD);
+
+    if (cutoffMarker) {
+      const tCut = Math.log(cutoff / minFreq) / Math.log(maxFreq / minFreq);
+      const cx = 8 + Math.max(0, Math.min(1, tCut)) * (w - 16);
+      const cy = yForDb(magDb(cutoff));
+      cutoffMarker.setAttribute('cx', cx.toFixed(1));
+      cutoffMarker.setAttribute('cy', cy.toFixed(1));
+    }
   }
 
   function renderPresetChips() {
@@ -423,25 +482,16 @@
       presetChipsContainer.appendChild(chip);
     }
 
-    // 2. User-saved custom presets
-    customPresets.forEach((cp, idx) => {
+    // 2. Single user-saved custom preset
+    if (customPreset) {
       const chip = document.createElement('button');
-      const isCur = activePresetKey === `custom_${idx}`;
+      const isCur = activePresetKey === 'custom_saved';
       chip.className = `preset-chip custom-chip ${isCur ? 'active' : ''}`;
-      chip.setAttribute('data-preset', `custom_${idx}`);
-      chip.innerHTML = `<span>★ ${cp.name}</span><span class="chip-del" title="Delete preset">&times;</span>`;
-
-      chip.addEventListener('click', (e) => {
-        if (e.target.classList.contains('chip-del')) {
-          e.stopPropagation();
-          deleteCustomPreset(idx);
-          return;
-        }
-        selectCustomPreset(idx);
-      });
-
+      chip.setAttribute('data-preset', 'custom_saved');
+      chip.textContent = 'Custom';
+      chip.addEventListener('click', selectCustomPreset);
       presetChipsContainer.appendChild(chip);
-    });
+    }
   }
 
   function selectPreset(key) {
@@ -456,7 +506,7 @@
     localStorage.setItem(STORAGE_KEYS.CUTOFF, cutoff.toString());
     localStorage.setItem(STORAGE_KEYS.SLOPE, slope.toString());
 
-    presetValue.textContent = p.name;
+    if (presetValue) presetValue.textContent = p.name;
     saveCustomBtn.classList.add('hidden');
 
     cutoffSlider.value = cutoff;
@@ -469,22 +519,21 @@
 
     renderPresetChips();
     applyFilterParameters();
+    updateFilterCurve();
     updateMediaSession();
   }
 
-  function selectCustomPreset(idx) {
-    const cp = customPresets[idx];
-    if (!cp) return;
+  function selectCustomPreset() {
+    if (!customPreset) return;
 
-    activePresetKey = `custom_${idx}`;
-    cutoff = cp.cutoff;
-    slope = cp.slope;
+    activePresetKey = 'custom_saved';
+    cutoff = customPreset.cutoff;
+    slope = customPreset.slope;
 
     localStorage.setItem(STORAGE_KEYS.PRESET, activePresetKey);
     localStorage.setItem(STORAGE_KEYS.CUTOFF, cutoff.toString());
     localStorage.setItem(STORAGE_KEYS.SLOPE, slope.toString());
 
-    presetValue.textContent = `★ ${cp.name} (${cutoff} Hz, ${slope}x)`;
     saveCustomBtn.classList.add('hidden');
 
     cutoffSlider.value = cutoff;
@@ -497,6 +546,7 @@
 
     renderPresetChips();
     applyFilterParameters();
+    updateFilterCurve();
     updateMediaSession();
   }
 
@@ -509,12 +559,8 @@
       }
     }
 
-    if (!matchedKey) {
-      customPresets.forEach((cp, idx) => {
-        if (cp.cutoff === cutoff && cp.slope === slope) {
-          matchedKey = `custom_${idx}`;
-        }
-      });
+    if (!matchedKey && customPreset && customPreset.cutoff === cutoff && customPreset.slope === slope) {
+      matchedKey = 'custom_saved';
     }
 
     activePresetKey = matchedKey || 'custom';
@@ -522,70 +568,42 @@
     localStorage.setItem(STORAGE_KEYS.CUTOFF, cutoff.toString());
     localStorage.setItem(STORAGE_KEYS.SLOPE, slope.toString());
 
-    if (matchedKey && BUILTIN_PRESETS[matchedKey]) {
-      presetValue.textContent = BUILTIN_PRESETS[matchedKey].name;
-      saveCustomBtn.classList.add('hidden');
-    } else if (matchedKey && matchedKey.startsWith('custom_')) {
-      const idx = parseInt(matchedKey.split('_')[1], 10);
-      presetValue.textContent = `★ ${customPresets[idx].name} (${cutoff} Hz, ${slope}x)`;
+    if (matchedKey) {
       saveCustomBtn.classList.add('hidden');
     } else {
-      presetValue.textContent = `Custom (${cutoff} Hz, ${slope}x) — Tap to save`;
       saveCustomBtn.classList.remove('hidden');
     }
 
     renderPresetChips();
     applyFilterParameters();
+    updateFilterCurve();
     updateMediaSession();
   }
 
   function cyclePreset(forward) {
-    const allKeys = [...PRESET_ORDER, ...customPresets.map((_, i) => `custom_${i}`)];
+    const allKeys = customPreset ? [...PRESET_ORDER, 'custom_saved'] : [...PRESET_ORDER];
     let curIdx = allKeys.indexOf(activePresetKey);
     if (curIdx === -1) curIdx = 0;
 
-    let nextIdx = forward ? (curIdx + 1) % allKeys.length : (curIdx - 1 + allKeys.length) % allKeys.length;
+    const nextIdx = forward ? (curIdx + 1) % allKeys.length : (curIdx - 1 + allKeys.length) % allKeys.length;
     const nextKey = allKeys[nextIdx];
 
-    if (nextKey.startsWith('custom_')) {
-      selectCustomPreset(parseInt(nextKey.split('_')[1], 10));
+    if (nextKey === 'custom_saved') {
+      selectCustomPreset();
     } else {
       selectPreset(nextKey);
     }
   }
 
-  // --- Custom Preset Modal ---
-
-  function openSaveModal() {
-    modalDesc.textContent = `Cutoff: ${cutoff} Hz • Slope: ${slope}x (${formatSlopeText(slope)})`;
-    presetNameInput.value = '';
-    saveModal.classList.remove('hidden');
-    setTimeout(() => presetNameInput.focus(), 50);
-  }
-
-  function closeSaveModal() {
-    saveModal.classList.add('hidden');
-  }
-
   function saveCurrentAsCustom() {
-    const name = presetNameInput.value.trim() || `My Tone ${customPresets.length + 1}`;
-    customPresets.push({ name, cutoff, slope });
-
-    localStorage.setItem(STORAGE_KEYS.CUSTOM_PRESETS, JSON.stringify(customPresets));
-    activePresetKey = `custom_${customPresets.length - 1}`;
+    customPreset = { cutoff, slope };
+    localStorage.setItem(STORAGE_KEYS.CUSTOM_PRESET, JSON.stringify(customPreset));
+    activePresetKey = 'custom_saved';
     localStorage.setItem(STORAGE_KEYS.PRESET, activePresetKey);
 
-    closeSaveModal();
-    presetValue.textContent = `★ ${name} (${cutoff} Hz, ${slope}x)`;
     saveCustomBtn.classList.add('hidden');
     renderPresetChips();
     updateMediaSession();
-  }
-
-  function deleteCustomPreset(idx) {
-    customPresets.splice(idx, 1);
-    localStorage.setItem(STORAGE_KEYS.CUSTOM_PRESETS, JSON.stringify(customPresets));
-    selectPreset('open');
   }
 
   // --- Sleep Timer ---
@@ -593,7 +611,7 @@
   function startSleepTimer(minutes) {
     clearSleepTimer();
     if (minutes <= 0) {
-      timerCountdown.textContent = 'Continuous';
+      timerCountdown.textContent = 'Off';
       return;
     }
 
@@ -604,7 +622,7 @@
       const remainingMs = sleepTimerEndTime - Date.now();
       if (remainingMs <= 0) {
         clearSleepTimer();
-        timerCountdown.textContent = 'Continuous';
+        timerCountdown.textContent = 'Off';
         stop();
       } else {
         updateTimerDisplay();
@@ -622,7 +640,7 @@
 
   function updateTimerDisplay() {
     if (!sleepTimerEndTime) {
-      timerCountdown.textContent = 'Continuous';
+      timerCountdown.textContent = 'Off';
       return;
     }
     const totalSecs = Math.max(0, Math.ceil((sleepTimerEndTime - Date.now()) / 1000));
@@ -637,12 +655,14 @@
     if (playing) {
       iconPlay.classList.add('hidden');
       iconStop.classList.remove('hidden');
-      visualizerContainer.classList.add('playing');
+      playBtn.classList.add('is-playing');
+      if (visualizerContainer) visualizerContainer.classList.add('playing');
       playBtn.setAttribute('aria-label', 'Stop brown noise');
     } else {
       iconPlay.classList.remove('hidden');
       iconStop.classList.add('hidden');
-      visualizerContainer.classList.remove('playing');
+      playBtn.classList.remove('is-playing');
+      if (visualizerContainer) visualizerContainer.classList.remove('playing');
       playBtn.setAttribute('aria-label', 'Play brown noise');
     }
   }
@@ -652,7 +672,7 @@
     const max = parseFloat(slider.max) || 100;
     const val = parseFloat(slider.value) || 0;
     const pct = ((val - min) / (max - min)) * 100;
-    slider.style.setProperty('--slider-fill', `linear-gradient(to right, #8c582f 0%, #c88a55 ${pct}%, #1b1410 ${pct}%)`);
+    slider.style.setProperty('--slider-fill', `linear-gradient(to right, #c98f5c 0%, #c98f5c ${pct}%, #231d19 ${pct}%)`);
   }
 
   // --- Media Session API ---
@@ -663,9 +683,8 @@
     let trackTitle = 'Open (1200 Hz)';
     if (BUILTIN_PRESETS[activePresetKey]) {
       trackTitle = BUILTIN_PRESETS[activePresetKey].name;
-    } else if (activePresetKey.startsWith('custom_')) {
-      const idx = parseInt(activePresetKey.split('_')[1], 10);
-      if (customPresets[idx]) trackTitle = `★ ${customPresets[idx].name}`;
+    } else if (activePresetKey === 'custom_saved' || activePresetKey.startsWith('custom_')) {
+      trackTitle = `Custom (${cutoff} Hz)`;
     } else {
       trackTitle = `Custom (${cutoff} Hz)`;
     }
@@ -726,17 +745,7 @@
     onSliderDrag();
   });
 
-  // Preset Label Tap & Save Modal
-  presetValue.addEventListener('click', () => {
-    if (activePresetKey === 'custom') openSaveModal();
-  });
-  saveCustomBtn.addEventListener('click', openSaveModal);
-  cancelModalBtn.addEventListener('click', closeSaveModal);
-  confirmSaveBtn.addEventListener('click', saveCurrentAsCustom);
-  presetNameInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') saveCurrentAsCustom();
-    if (e.key === 'Escape') closeSaveModal();
-  });
+  saveCustomBtn.addEventListener('click', saveCurrentAsCustom);
 
   // Sleep Timer Chips
   timerChips.forEach((chip) => {
@@ -750,7 +759,7 @@
       if (isPlaying) {
         startSleepTimer(timerMinutes);
       } else {
-        timerCountdown.textContent = timerMinutes === 0 ? 'Continuous' : `${timerMinutes}m`;
+        timerCountdown.textContent = timerMinutes === 0 ? 'Off' : `${timerMinutes}m`;
       }
     });
   });
@@ -768,12 +777,58 @@
     }
   });
 
+  // Info Popover
+  let activeInfoBtn = null;
+
+  function closeInfoPopover() {
+    if (!infoPopover) return;
+    infoPopover.classList.add('hidden');
+    if (activeInfoBtn) {
+      activeInfoBtn.classList.remove('active');
+      activeInfoBtn = null;
+    }
+  }
+
+  infoBtns.forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!infoPopover) return;
+      if (activeInfoBtn === btn) {
+        closeInfoPopover();
+        return;
+      }
+      if (activeInfoBtn) activeInfoBtn.classList.remove('active');
+      activeInfoBtn = btn;
+      btn.classList.add('active');
+      infoPopover.textContent = btn.getAttribute('data-info') || '';
+      infoPopover.classList.remove('hidden');
+
+      const rect = btn.getBoundingClientRect();
+      const popRect = infoPopover.getBoundingClientRect();
+      const pad = 12;
+      let left = rect.left + rect.width / 2 - popRect.width / 2;
+      left = Math.max(pad, Math.min(window.innerWidth - popRect.width - pad, left));
+      let top = rect.bottom + 8;
+      if (top + popRect.height > window.innerHeight - pad) {
+        top = rect.top - popRect.height - 8;
+      }
+      infoPopover.style.left = `${Math.round(left)}px`;
+      infoPopover.style.top = `${Math.round(top)}px`;
+    });
+  });
+
+  document.addEventListener('click', (e) => {
+    if (infoPopover && !infoPopover.classList.contains('hidden') && !infoPopover.contains(e.target)) {
+      closeInfoPopover();
+    }
+  });
+
   // Network Offline / Online status
   window.addEventListener('online', () => {
-    offlineBadge.title = 'Works 100% offline (Online)';
+    if (offlineBadge) offlineBadge.title = 'Works 100% offline (Online)';
   });
   window.addEventListener('offline', () => {
-    offlineBadge.title = 'Offline mode active';
+    if (offlineBadge) offlineBadge.title = 'Offline mode active';
   });
 
   // --- App Initialization ---
@@ -790,18 +845,11 @@
     updateSliderFill(slopeSlider);
 
     renderPresetChips();
+    updateFilterCurve();
 
-    if (BUILTIN_PRESETS[activePresetKey]) {
-      presetValue.textContent = BUILTIN_PRESETS[activePresetKey].name;
-      saveCustomBtn.classList.add('hidden');
-    } else if (activePresetKey.startsWith('custom_')) {
-      const idx = parseInt(activePresetKey.split('_')[1], 10);
-      if (customPresets[idx]) {
-        presetValue.textContent = `★ ${customPresets[idx].name} (${cutoff} Hz, ${slope}x)`;
-      }
+    if (BUILTIN_PRESETS[activePresetKey] || activePresetKey === 'custom_saved') {
       saveCustomBtn.classList.add('hidden');
     } else {
-      presetValue.textContent = `Custom (${cutoff} Hz, ${slope}x) — Tap to save`;
       saveCustomBtn.classList.remove('hidden');
     }
 
@@ -822,7 +870,7 @@
         chip.classList.remove('active');
       }
     });
-    timerCountdown.textContent = timerMinutes === 0 ? 'Continuous' : `${timerMinutes}m`;
+    timerCountdown.textContent = timerMinutes === 0 ? 'Off' : `${timerMinutes}m`;
 
     updateMediaSession();
 

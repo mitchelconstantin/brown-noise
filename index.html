@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-  <title>Brown Noise | Deep Offline Sound</title>
+  <title>Brown Noise</title>
 
   <!-- PWA & Mobile Optimization -->
-  <meta name="description" content="Pure offline brown noise progressive web app for deep sleep, focus, and relaxation with seamless background playback.">
-  <meta name="theme-color" content="#16110E">
+  <meta name="description" content="Offline brown noise generator with real-time tone shaping and sleep timer.">
+  <meta name="theme-color" content="#0F0D0C">
   <meta name="color-scheme" content="dark">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -21,149 +21,136 @@
   <link rel="icon" type="image/x-icon" href="./favicon.ico">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 
-  <!-- Stylesheet -->
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
   <div class="app-container">
-    <!-- Header -->
     <header class="app-header">
-      <div class="logo-group">
-        <svg class="logo-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-          <path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/>
-        </svg>
-        <span class="app-title">Brown Noise</span>
-      </div>
-      <div class="offline-badge" id="offlineBadge" title="Works 100% offline">
-        <span class="status-dot"></span>
-        <span class="status-text">Offline Ready</span>
-      </div>
+      <span class="app-title">Brown Noise</span>
     </header>
 
-    <!-- Main Player Card -->
     <main class="player-card">
-      <!-- Glow & Visualizer Rings -->
-      <div class="visualizer-container" id="visualizerContainer">
-        <div class="pulse-ring ring-3"></div>
-        <div class="pulse-ring ring-2"></div>
-        <div class="pulse-ring ring-1"></div>
+      <!-- Live Filter Response Display -->
+      <div class="spectrum-panel" id="visualizerContainer">
+        <button
+          type="button"
+          class="info-btn spectrum-info-btn"
+          data-info="Low-pass filter curve (60 Hz – 4 kHz). The dot marks your cutoff frequency where higher frequencies begin rolling off."
+          aria-label="About filter graph"
+        >i</button>
+        <svg class="spectrum-svg" viewBox="0 0 320 112" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="curveFill" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#C98F5C" stop-opacity="0.2" />
+              <stop offset="100%" stop-color="#C98F5C" stop-opacity="0.0" />
+            </linearGradient>
+          </defs>
+          <!-- Subtle log-frequency grid lines -->
+          <line class="grid-line" x1="64" y1="8" x2="64" y2="92" />
+          <line class="grid-line" x1="160" y1="8" x2="160" y2="92" />
+          <line class="grid-line" x1="256" y1="8" x2="256" y2="92" />
+          <line class="grid-line" x1="8" y1="50" x2="312" y2="50" />
 
-        <!-- Central Play / Stop Button -->
-        <button class="play-button" id="playBtn" aria-label="Play brown noise" title="Play / Stop">
-          <div class="button-inner">
-            <!-- Play Icon -->
-            <svg class="icon-play" id="iconPlay" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M8 5.14v13.72a1 1 0 0 0 1.54.84l11-6.86a1 1 0 0 0 0-1.68L9.54 4.3A1 1 0 0 0 8 5.14z"/>
-            </svg>
-            <!-- Sound Wave Logo (Playing State / Tap to Stop) -->
-            <div class="logo-playing-icon hidden" id="iconStop" aria-hidden="true" title="Playing - Tap to stop">
-              <svg class="playing-logo-svg" viewBox="0 0 512 512" fill="none">
-                <defs>
-                  <linearGradient id="logoBarGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-                    <stop offset="0%" stop-color="#FFF1E5" />
-                    <stop offset="40%" stop-color="#D49B6A" />
-                    <stop offset="100%" stop-color="#C88A55" />
-                  </linearGradient>
-                </defs>
-                <g fill="url(#logoBarGrad)">
-                  <rect class="bar bar-1" x="130" y="184" width="22" height="144" rx="11" />
-                  <rect class="bar bar-2" x="168" y="128" width="22" height="256" rx="11" />
-                  <rect class="bar bar-3" x="206" y="72" width="22" height="368" rx="11" />
-                  <rect class="bar bar-4" x="245" y="25" width="22" height="462" rx="11" />
-                  <rect class="bar bar-5" x="284" y="90" width="22" height="332" rx="11" />
-                  <rect class="bar bar-6" x="322" y="141" width="22" height="230" rx="11" />
-                  <rect class="bar bar-7" x="360" y="192" width="22" height="128" rx="11" />
-                </g>
-              </svg>
-            </div>
-          </div>
-        </button>
+          <path id="filterCurveArea" fill="url(#curveFill)" d="" />
+          <path id="filterCurvePath" fill="none" stroke="#C98F5C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="" />
+          <circle id="cutoffMarker" cx="160" cy="40" r="3.5" fill="#EFE7DF" />
+        </svg>
+        <div class="spectrum-axis">
+          <span>60 Hz</span>
+          <span>250 Hz</span>
+          <span>1 kHz</span>
+          <span>4 kHz</span>
+        </div>
       </div>
 
-      <!-- Playback Status -->
-      <div class="status-indicator">
-        <span class="status-label" id="playbackStatus">Ready to play</span>
-      </div>
+      <!-- Tactile Play / Stop Transport -->
+      <button class="play-button" id="playBtn" aria-label="Play brown noise">
+        <span class="play-icon-wrap" id="iconPlay">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M7.5 4.8v14.4a.8.8 0 0 0 1.24.67l11.2-7.2a.8.8 0 0 0 0-1.34L8.74 4.13a.8.8 0 0 0-1.24.67Z" />
+          </svg>
+          <span>Play</span>
+        </span>
+        <span class="stop-icon-wrap hidden" id="iconStop">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="6" y="6" width="12" height="12" rx="2" />
+          </svg>
+          <span>Stop</span>
+        </span>
+      </button>
 
-      <!-- Controls Section -->
+      <!-- Controls -->
       <section class="controls-section">
-        <!-- Preset Selector -->
-        <div class="preset-section">
+        <!-- Presets -->
+        <div class="control-block">
           <div class="control-header">
-            <span class="control-title">Presets</span>
-            <button class="save-custom-btn hidden" id="saveCustomBtn" title="Save current settings as a custom preset">
-              <svg class="save-icon" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"/>
-              </svg>
+            <span class="control-title">Preset</span>
+            <button class="save-custom-btn hidden" id="saveCustomBtn" title="Save current settings as your custom preset">
               <span>Save Custom</span>
             </button>
           </div>
-          <div class="preset-status-bar">
-            <span class="preset-label" id="presetValue" title="Current preset">Open (1200 Hz, 1x)</span>
-          </div>
-          <div class="preset-chips" id="presetChipsContainer" role="radiogroup" aria-label="Noise Presets">
-            <button class="preset-chip active" data-preset="open" title="Open & loud (1200 Hz, 1x slope)">Open</button>
-            <button class="preset-chip" data-preset="warm" title="Warm ambient (800 Hz, 1x slope)">Warm</button>
-            <button class="preset-chip" data-preset="deep" title="Deep brown (500 Hz, 2x slope)">Deep</button>
-            <button class="preset-chip" data-preset="rumble" title="Sub rumble (250 Hz, 2x slope)">Rumble</button>
-          </div>
+          <div class="preset-chips" id="presetChipsContainer" role="radiogroup" aria-label="Noise Presets"></div>
         </div>
 
-        <!-- 1. Tone Cutoff Slider -->
-        <div class="control-group">
+        <!-- Tone Cutoff -->
+        <div class="control-block">
           <div class="control-header">
-            <span class="control-title">Tone Cutoff</span>
+            <span class="control-title-group">
+              <span class="control-title">Cutoff</span>
+              <button
+                type="button"
+                class="info-btn"
+                data-info="Sets the frequency where higher tones start fading out. Lower values sound darker and deeper."
+                aria-label="About cutoff"
+              >i</button>
+            </span>
             <span class="control-value" id="cutoffValue">1200 Hz</span>
           </div>
-          <div class="slider-wrapper">
-            <input 
-              type="range" 
-              id="cutoffSlider" 
-              class="range-slider" 
-              min="100" 
-              max="1200" 
-              value="1200" 
-              step="10"
-              aria-label="Tone Cutoff"
-            >
-          </div>
-          <div class="control-labels">
-            <span>100 Hz (Dark)</span>
-            <span>1200 Hz (Open)</span>
-          </div>
+          <input
+            type="range"
+            id="cutoffSlider"
+            class="range-slider"
+            min="100"
+            max="1200"
+            value="1200"
+            step="10"
+            aria-label="Tone Cutoff"
+          >
         </div>
 
-        <!-- 2. Filter Slope Slider -->
-        <div class="control-group">
+        <!-- Filter Slope -->
+        <div class="control-block">
           <div class="control-header">
-            <span class="control-title">Filter Slope (Steepness)</span>
-            <span class="control-value" id="slopeValue">1x (Gentle / 6 dB)</span>
+            <span class="control-title-group">
+              <span class="control-title">Slope</span>
+              <button
+                type="button"
+                class="info-btn"
+                data-info="Controls how steeply frequencies above the cutoff drop off (6 dB/oct is gentle, 24 dB/oct is steep)."
+                aria-label="About slope"
+              >i</button>
+            </span>
+            <span class="control-value" id="slopeValue">6 dB/oct</span>
           </div>
-          <div class="slider-wrapper">
-            <input 
-              type="range" 
-              id="slopeSlider" 
-              class="range-slider" 
-              min="1" 
-              max="4" 
-              value="1" 
-              step="1"
-              aria-label="Filter Slope"
-            >
-          </div>
-          <div class="control-labels">
-            <span>1x Gentle</span>
-            <span>4x Steep</span>
-          </div>
+          <input
+            type="range"
+            id="slopeSlider"
+            class="range-slider"
+            min="1"
+            max="4"
+            value="1"
+            step="1"
+            aria-label="Filter Slope"
+          >
         </div>
 
-        <!-- Sleep Timer Row -->
-        <div class="timer-section">
-          <div class="timer-header">
+        <!-- Sleep Timer -->
+        <div class="control-block">
+          <div class="control-header">
             <span class="control-title">Sleep Timer</span>
-            <span class="timer-countdown" id="timerCountdown">Continuous</span>
+            <span class="control-value" id="timerCountdown">Off</span>
           </div>
-          <div class="timer-options" role="radiogroup" aria-label="Sleep timer">
+          <div class="segmented-row timer-options" role="radiogroup" aria-label="Sleep timer">
             <button class="timer-chip active" data-minutes="0">Off</button>
             <button class="timer-chip" data-minutes="15">15m</button>
             <button class="timer-chip" data-minutes="30">30m</button>
@@ -173,25 +160,10 @@
         </div>
       </section>
     </main>
-
-    <!-- Footer / Subtitle -->
-    <footer class="app-footer">
-      <span>Zero network requests &bull; Seamless looping &bull; Background audio</span>
-    </footer>
   </div>
 
-  <!-- Save Preset Dialog Modal -->
-  <div class="modal-backdrop hidden" id="saveModal">
-    <div class="modal-card">
-      <h3 class="modal-title">Save Custom Preset</h3>
-      <p class="modal-desc" id="modalDesc">Cutoff: 1050 Hz &bull; Slope: 1x</p>
-      <input type="text" class="modal-input" id="presetNameInput" placeholder="Preset name (e.g., Focus Mix)" maxlength="20">
-      <div class="modal-actions">
-        <button class="modal-btn btn-cancel" id="cancelModalBtn">Cancel</button>
-        <button class="modal-btn btn-save" id="confirmSaveBtn">Save</button>
-      </div>
-    </div>
-  </div>
+  <!-- Info Popover -->
+  <div class="info-popover hidden" id="infoPopover" role="tooltip"></div>
 
   <!-- Background media session anchor for Android & iOS -->
   <audio id="bgMedia" loop playsinline webkit-playsinline preload="auto" src="data:audio/wav;base64,UklGRjIAAABXQVZFZm10IBIAAAABAAEAQB8AAEAfAAABAAgAAABmYXRhAAAAAA=="></audio>
