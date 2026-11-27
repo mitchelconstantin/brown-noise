@@ -8,10 +8,9 @@
   'use strict';
 
   // --- Constants & Config ---
-  const SAMPLE_RATE = 44100;
   const BUFFER_DURATION_SEC = 60;  // 60-second seamless buffer (full 1 minute)
   const WARMUP_SEC = 2.0;          // 2s warmup to stabilize leaky integration
-  const CROSSFADE_SEC = 4.0;       // 4s Hann window crossfade (zero click/tick at boundary)
+  const CROSSFADE_SEC = 4.0;       // 4s equal-power crossfade (zero click/tick at boundary)
   const FADE_IN_SEC = 1.0;
   const FADE_OUT_SEC = 0.8;
 
@@ -85,14 +84,15 @@
   let silentBlobUrl = null;
 
   /**
-   * Generates a 30-second 16-bit signed PCM silent WAV file (integers strictly 0).
-   * 16-bit zero PCM has $-\infty$ dB amplitude with zero DC offset, preventing any looping clicks.
+   * Generates a 10-minute 16-bit signed PCM silent WAV file (integers strictly 0).
+   * Long duration avoids frequent mobile <audio loop> re-seek clicks while keeping
+   * the iOS/Android background audio session alive.
    */
   function create30sSilentWavBlobUrl() {
     if (silentBlobUrl) return silentBlobUrl;
 
     const rate = 8000;
-    const dur = 30; // 30 seconds
+    const dur = 600; // 10 minutes (~9.6 MB in memory, minimal re-seek boundary events)
     const numSamples = rate * dur;
     const pcmBytes = numSamples * 2; // 16-bit mono = 2 bytes per sample
     const buffer = new ArrayBuffer(44 + pcmBytes);
@@ -139,11 +139,14 @@
    * Completely eliminates boundary impulses/clicks/ticks.
    */
   function createPureBrownNoiseBuffer(targetCtx) {
-    if (cachedAudioBuffer) return cachedAudioBuffer;
+    if (cachedAudioBuffer && cachedAudioBuffer.sampleRate === targetCtx.sampleRate) {
+      return cachedAudioBuffer;
+    }
 
-    const warmupSamples = Math.floor(SAMPLE_RATE * WARMUP_SEC);
-    const nSamples = Math.floor(SAMPLE_RATE * BUFFER_DURATION_SEC);
-    const crossfadeSamples = Math.floor(SAMPLE_RATE * CROSSFADE_SEC);
+    const sampleRate = targetCtx.sampleRate || 48000;
+    const warmupSamples = Math.floor(sampleRate * WARMUP_SEC);
+    const nSamples = Math.floor(sampleRate * BUFFER_DURATION_SEC);
+    const crossfadeSamples = Math.floor(sampleRate * CROSSFADE_SEC);
     const totalGen = warmupSamples + nSamples + crossfadeSamples;
 
     const left = new Float32Array(totalGen);
@@ -158,7 +161,7 @@
     }
 
     // DC blocker filter (20 Hz)
-    const dt = 1 / SAMPLE_RATE;
+    const dt = 1 / sampleRate;
     const rc = 1 / (2 * Math.PI * 20);
     const alphaHP = rc / (rc + dt);
 
@@ -184,17 +187,17 @@
       outR[i] = right[i + warmupSamples];
     }
 
-    // Smooth Hann raised-cosine window crossfade (zero 1st & 2nd derivative jump)
+    // Equal-power raised-cosine crossfade between tail and steady-state head
     const tailOffset = warmupSamples + nSamples;
     for (let i = 0; i < crossfadeSamples; i++) {
-      const t = Math.min(1, Math.max(0, i / crossfadeSamples));
-      const wHead = 0.5 * (1 - Math.cos(Math.PI * t));
-      const wTail = 1 - wHead;
-      outL[i] = left[tailOffset + i] * wTail + left[i] * wHead;
-      outR[i] = right[tailOffset + i] * wTail + right[i] * wHead;
+      const t = i / crossfadeSamples;
+      const wHead = Math.sin(0.5 * Math.PI * t);
+      const wTail = Math.cos(0.5 * Math.PI * t);
+      outL[i] = left[tailOffset + i] * wTail + left[warmupSamples + i] * wHead;
+      outR[i] = right[tailOffset + i] * wTail + right[warmupSamples + i] * wHead;
     }
 
-    // Clean linear normalization (0.95 peak, zero distortion)
+    // Clean linear normalization (0.75 peak leaves headroom for cascaded biquad filters)
     let maxPeak = 0;
     for (let i = 0; i < nSamples; i++) {
       const aL = Math.abs(outL[i]);
@@ -202,13 +205,13 @@
       if (aL > maxPeak) maxPeak = aL;
       if (aR > maxPeak) maxPeak = aR;
     }
-    const scale = maxPeak > 0 ? 0.95 / maxPeak : 1.0;
+    const scale = maxPeak > 0 ? 0.75 / maxPeak : 1.0;
     for (let i = 0; i < nSamples; i++) {
       outL[i] *= scale;
       outR[i] *= scale;
     }
 
-    const audioBuffer = targetCtx.createBuffer(2, nSamples, SAMPLE_RATE);
+    const audioBuffer = targetCtx.createBuffer(2, nSamples, sampleRate);
     audioBuffer.copyToChannel(outL, 0);
     audioBuffer.copyToChannel(outR, 1);
 
