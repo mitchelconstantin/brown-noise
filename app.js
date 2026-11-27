@@ -8,8 +8,8 @@
   'use strict';
 
   // --- Constants & Config ---
-  const BUFFER_DURATION_SEC = 10;  // TEMP TEST: 10-second loop via <audio> to test click-free playback
-  const RENDER_SAMPLE_RATE = 24000;// 24 kHz (12 kHz Nyquist, transparent for <=1200 Hz brown noise)
+  const BUFFER_DURATION_SEC = 600; // 10-minute loop via native <audio> (only 1 re-seek per 10 min)
+  const RENDER_SAMPLE_RATE = 16000;// 16 kHz (8 kHz Nyquist, transparent for <=1200 Hz brown noise)
   const WARMUP_SEC = 2.0;          // 2s warmup to stabilize leaky integration
   const CROSSFADE_SEC = Math.min(4.0, BUFFER_DURATION_SEC * 0.25);
   const FADE_IN_SEC = 0.6;
@@ -251,7 +251,7 @@
     f2.type = 'lowpass';
     const f2Freq =
       targetSlope === 1
-        ? 11000
+        ? 7500
         : targetSlope === 2
         ? targetCutoff * 1.25
         : targetSlope === 3

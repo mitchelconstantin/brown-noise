@@ -1,4 +1,4 @@
-const CACHE_NAME = 'brown-noise-v24';
+const CACHE_NAME = 'brown-noise-v25';
 
 const STATIC_ASSETS = [
   './',
