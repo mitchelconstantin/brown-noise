@@ -87,6 +87,12 @@ html, body {
   border-color: var(--border-strong);
 }
 
+.save-custom-btn.hidden {
+  display: inline-block;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 /* Main */
 .player-card {
   display: flex;
@@ -195,8 +201,9 @@ html, body {
 
 .control-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
+  min-height: 28px;
 }
 
 .control-title-group {
